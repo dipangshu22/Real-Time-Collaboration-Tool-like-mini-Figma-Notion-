@@ -2,6 +2,8 @@ from fastapi import FastAPI, APIRouter, WebSocket, WebSocketDisconnect, Query
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
+from contextlib import asynccontextmanager
+from fastapi import FastAPI
 import os
 import logging
 from pathlib import Path
@@ -10,7 +12,7 @@ from typing import Dict, List, Optional, Any
 import uuid
 from datetime import datetime, timezone
 from collections import defaultdict
-
+from contextlib import asynccontextmanager
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -21,7 +23,13 @@ client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
 # Create the main app without a prefix
-app = FastAPI()
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    print("Starting...")
+    yield
+    print("Stopping...")
+
+app = FastAPI(lifespan=lifespan)
 
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
@@ -434,6 +442,14 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-@app.on_event("shutdown")
-async def shutdown_db_client():
-    client.close()
+# @app.on_event("shutdown")
+# async def shutdown_db_client():
+#     client.close()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    print("Starting...")
+    yield
+    print("Stopping...")
+    
+    
