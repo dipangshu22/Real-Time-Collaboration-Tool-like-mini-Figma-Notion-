@@ -27,6 +27,12 @@ export const visibleSortedNotes = (notesMap) =>
 export const visibleShapes = (shapeMap) =>
   Object.values(shapeMap || {}).filter((shape) => !shape.deleted);
 
+export const visibleDrawings = (drawingMap) =>
+  Object.values(drawingMap || {}).filter((drawing) => !drawing.deleted);
+
+export const visibleFiles = (fileMap) =>
+  Object.values(fileMap || {}).filter((fileCard) => !fileCard.deleted);
+
 export const presenceListToMap = (presenceList) =>
   (presenceList || []).reduce((acc, user) => {
     acc[user.user_id] = user;

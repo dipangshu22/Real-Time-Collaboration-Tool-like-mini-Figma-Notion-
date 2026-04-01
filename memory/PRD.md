@@ -40,11 +40,19 @@ Build a real-time collaboration app (mini Figma/Notion) where multiple users edi
 - Added MongoDB state persistence for room notes/shapes snapshots
 - Added robust copy-link handling with permission-denied fallback toast
 - Fixed backend room-id validation edge case for whitespace-only input
+- Added full drawing toolkit on canvas: pen, eraser, line, rectangle, circle
+- Added drawing controls: color picker + brush size slider
+- Implemented realtime drawing synchronization across concurrent users via WebSocket + CRDT merge metadata
+- Added local file upload pipeline for ANY file type with backend storage in `/app/backend/uploads/{room_id}`
+- Added draggable file cards directly on canvas with realtime sync and open-file links
+- Extended room snapshot schema and persistence to include `drawings` and `files`
+- Added backend routes: `POST /api/rooms/{room_id}/files`, `GET /api/uploads/{room_id}/{stored_name}`
 
 ## Prioritized Backlog
 ### P0 (Must Have Next)
 - Add reconnect backoff + offline banner for unstable networks
 - Add operation batching/debouncing for high-frequency canvas drag updates
+- Add upload size limits + streaming/chunked handling to avoid high memory usage for very large files
 
 ### P1 (Should Have)
 - Add note block ordering controls and richer text formatting

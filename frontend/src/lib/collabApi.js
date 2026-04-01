@@ -15,3 +15,17 @@ export const fetchRoomSnapshot = async (roomId) => {
   const response = await axios.get(`${API_ROOT}/rooms/${roomId}`);
   return response.data;
 };
+
+export const uploadRoomFile = async (roomId, file) => {
+  const formData = new FormData();
+  formData.append("upload", file);
+
+  const response = await axios.post(`${API_ROOT}/rooms/${roomId}/files`, formData, {
+    headers: {
+      "Content-Type": "multipart/form-data",
+    },
+  });
+
+  return response.data;
+};
+

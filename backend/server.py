@@ -1,4 +1,14 @@
-from fastapi import FastAPI, APIRouter, WebSocket, WebSocketDisconnect, Query
+from fastapi import (
+    FastAPI,
+    APIRouter,
+    WebSocket,
+    WebSocketDisconnect,
+    Query,
+    UploadFile,
+    File,
+    HTTPException,
+)
+from fastapi.responses import FileResponse
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -16,6 +26,8 @@ from contextlib import asynccontextmanager
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
+UPLOADS_ROOT = ROOT_DIR / "uploads"
+UPLOADS_ROOT.mkdir(parents=True, exist_ok=True)
 
 # MongoDB connection
 mongo_url = os.environ['MONGO_URL']
@@ -68,10 +80,45 @@ class CanvasShape(BaseModel):
     meta: CRDTMeta
 
 
+class DrawingElement(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    kind: str = "path"  # path | line | rectangle | circle
+    points: List[List[float]] = Field(default_factory=list)
+    x: float = 0
+    y: float = 0
+    width: float = 0
+    height: float = 0
+    stroke: str = "#111111"
+    size: float = 3
+    deleted: bool = False
+    meta: CRDTMeta
+
+
+class FileCard(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    name: str
+    stored_name: str
+    url: str
+    mime_type: str = "application/octet-stream"
+    size: int = 0
+    x: float = 80
+    y: float = 80
+    width: float = 230
+    height: float = 80
+    deleted: bool = False
+    meta: CRDTMeta
+
+
 class RoomSnapshot(BaseModel):
     room_id: str
     notes: List[NoteBlock]
     shapes: List[CanvasShape]
+    drawings: List[DrawingElement]
+    files: List[FileCard]
     updated_at: str
     participant_count: int
 
@@ -93,6 +140,8 @@ runtime_rooms: Dict[str, Dict[str, Any]] = defaultdict(
         "presence": {},
         "notes": {},
         "shapes": {},
+        "drawings": {},
+        "files": {},
     }
 )
 
@@ -153,6 +202,51 @@ def normalize_shape(shape: Dict[str, Any], fallback_actor: str) -> Dict[str, Any
     }
 
 
+def normalize_points(raw_points: Any) -> List[List[float]]:
+    points: List[List[float]] = []
+    if not isinstance(raw_points, list):
+        return points
+
+    for point in raw_points:
+        if not isinstance(point, list) or len(point) < 2:
+            continue
+        points.append([float(point[0]), float(point[1])])
+    return points
+
+
+def normalize_drawing(drawing: Dict[str, Any], fallback_actor: str) -> Dict[str, Any]:
+    return {
+        "id": str(drawing.get("id", str(uuid.uuid4()))),
+        "kind": str(drawing.get("kind", "path")),
+        "points": normalize_points(drawing.get("points", [])),
+        "x": float(drawing.get("x", 0)),
+        "y": float(drawing.get("y", 0)),
+        "width": float(drawing.get("width", 0)),
+        "height": float(drawing.get("height", 0)),
+        "stroke": str(drawing.get("stroke", "#111111")),
+        "size": float(drawing.get("size", 3)),
+        "deleted": bool(drawing.get("deleted", False)),
+        "meta": normalize_meta(drawing.get("meta"), fallback_actor),
+    }
+
+
+def normalize_file(file_card: Dict[str, Any], fallback_actor: str) -> Dict[str, Any]:
+    return {
+        "id": str(file_card.get("id", str(uuid.uuid4()))),
+        "name": str(file_card.get("name", "file")),
+        "stored_name": str(file_card.get("stored_name", "")),
+        "url": str(file_card.get("url", "")),
+        "mime_type": str(file_card.get("mime_type", "application/octet-stream")),
+        "size": int(file_card.get("size", 0)),
+        "x": float(file_card.get("x", 80)),
+        "y": float(file_card.get("y", 80)),
+        "width": float(file_card.get("width", 230)),
+        "height": float(file_card.get("height", 80)),
+        "deleted": bool(file_card.get("deleted", False)),
+        "meta": normalize_meta(file_card.get("meta"), fallback_actor),
+    }
+
+
 async def load_room_state(room_id: str) -> None:
     room_runtime = runtime_rooms[room_id]
     if room_runtime["loaded"]:
@@ -167,11 +261,21 @@ async def load_room_state(room_id: str) -> None:
         room_runtime["shapes"] = {
             shape["id"]: normalize_shape(shape, "system") for shape in room_doc.get("shapes", [])
         }
+        room_runtime["drawings"] = {
+            drawing["id"]: normalize_drawing(drawing, "system")
+            for drawing in room_doc.get("drawings", [])
+        }
+        room_runtime["files"] = {
+            file_card["id"]: normalize_file(file_card, "system")
+            for file_card in room_doc.get("files", [])
+        }
     else:
         initial_doc = {
             "room_id": room_id,
             "notes": [],
             "shapes": [],
+            "drawings": [],
+            "files": [],
             "created_at": now_iso(),
             "updated_at": now_iso(),
         }
@@ -186,6 +290,8 @@ async def persist_room_state(room_id: str) -> None:
         "room_id": room_id,
         "notes": list(room_runtime["notes"].values()),
         "shapes": list(room_runtime["shapes"].values()),
+        "drawings": list(room_runtime["drawings"].values()),
+        "files": list(room_runtime["files"].values()),
         "updated_at": now_iso(),
     }
     await db.rooms.update_one(
@@ -199,10 +305,14 @@ def build_snapshot(room_id: str) -> Dict[str, Any]:
     room_runtime = runtime_rooms[room_id]
     notes = sorted(room_runtime["notes"].values(), key=lambda item: item.get("position", 0))
     shapes = list(room_runtime["shapes"].values())
+    drawings = list(room_runtime["drawings"].values())
+    files = list(room_runtime["files"].values())
     return {
         "room_id": room_id,
         "notes": notes,
         "shapes": shapes,
+        "drawings": drawings,
+        "files": files,
         "updated_at": now_iso(),
         "participant_count": len(room_runtime["presence"]),
     }
@@ -248,6 +358,71 @@ async def get_room(room_id: str):
     await load_room_state(room_id)
     snapshot = build_snapshot(room_id)
     return RoomSnapshot(**snapshot)
+
+
+@api_router.post("/rooms/{room_id}/files", response_model=FileCard)
+async def upload_room_file(room_id: str, upload: UploadFile = File(...)):
+    if not upload.filename:
+        raise HTTPException(status_code=400, detail="File name is required")
+
+    await load_room_state(room_id)
+
+    room_folder = UPLOADS_ROOT / room_id
+    room_folder.mkdir(parents=True, exist_ok=True)
+
+    original_name = Path(upload.filename).name
+    safe_name = original_name.replace(" ", "_")
+    stored_name = f"{uuid.uuid4().hex}_{safe_name}"
+    file_path = room_folder / stored_name
+
+    content = await upload.read()
+    file_path.write_bytes(content)
+
+    file_card = normalize_file(
+        {
+            "id": str(uuid.uuid4()),
+            "name": original_name,
+            "stored_name": stored_name,
+            "url": f"/api/uploads/{room_id}/{stored_name}",
+            "mime_type": upload.content_type or "application/octet-stream",
+            "size": len(content),
+            "x": 80,
+            "y": 80,
+            "width": 240,
+            "height": 84,
+            "deleted": False,
+            "meta": {
+                "timestamp": int(datetime.now(timezone.utc).timestamp() * 1000),
+                "actor": "upload_api",
+            },
+        },
+        "upload_api",
+    )
+
+    runtime_rooms[room_id]["files"][file_card["id"]] = file_card
+    await persist_room_state(room_id)
+    await broadcast(room_id, {"type": "file_added", "payload": {"file": file_card}})
+    return FileCard(**file_card)
+
+
+@api_router.get("/uploads/{room_id}/{stored_name}")
+async def download_room_file(room_id: str, stored_name: str):
+    room_folder = (UPLOADS_ROOT / room_id).resolve()
+    file_path = (room_folder / stored_name).resolve()
+
+    if not str(file_path).startswith(str(room_folder)):
+        raise HTTPException(status_code=400, detail="Invalid file path")
+    if not file_path.exists() or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+
+    filename = stored_name.split("_", 1)[-1]
+    await load_room_state(room_id)
+    for file_card in runtime_rooms[room_id]["files"].values():
+        if file_card.get("stored_name") == stored_name:
+            filename = str(file_card.get("name", filename))
+            break
+
+    return FileResponse(path=str(file_path), filename=filename)
 
 
 @app.websocket("/api/ws/rooms/{room_id}")
@@ -408,6 +583,86 @@ async def room_ws(
                     room_runtime["shapes"][shape_id] = tombstone
                     await persist_room_state(room_id)
                     await broadcast(room_id, {"type": "shape_deleted", "payload": {"shape": tombstone}})
+                continue
+
+            if event_type == "drawing_upsert":
+                incoming_drawing = normalize_drawing(payload.get("drawing", {}), resolved_user_id)
+                current_drawing = room_runtime["drawings"].get(incoming_drawing["id"])
+
+                if should_apply_incoming(incoming_drawing, current_drawing):
+                    room_runtime["drawings"][incoming_drawing["id"]] = incoming_drawing
+                    await persist_room_state(room_id)
+                    await broadcast(
+                        room_id,
+                        {"type": "drawing_upserted", "payload": {"drawing": incoming_drawing}},
+                    )
+                continue
+
+            if event_type == "drawing_delete":
+                drawing_id = str(payload.get("id", "")).strip()
+                if not drawing_id:
+                    continue
+                existing_drawing = room_runtime["drawings"].get(drawing_id, {})
+                tombstone = normalize_drawing(
+                    {
+                        "id": drawing_id,
+                        "kind": existing_drawing.get("kind", "path"),
+                        "points": existing_drawing.get("points", []),
+                        "x": existing_drawing.get("x", 0),
+                        "y": existing_drawing.get("y", 0),
+                        "width": existing_drawing.get("width", 0),
+                        "height": existing_drawing.get("height", 0),
+                        "stroke": existing_drawing.get("stroke", "#111111"),
+                        "size": existing_drawing.get("size", 3),
+                        "deleted": True,
+                        "meta": payload.get("meta", {}),
+                    },
+                    resolved_user_id,
+                )
+
+                if should_apply_incoming(tombstone, existing_drawing):
+                    room_runtime["drawings"][drawing_id] = tombstone
+                    await persist_room_state(room_id)
+                    await broadcast(room_id, {"type": "drawing_deleted", "payload": {"drawing": tombstone}})
+                continue
+
+            if event_type == "file_upsert":
+                incoming_file = normalize_file(payload.get("file", {}), resolved_user_id)
+                current_file = room_runtime["files"].get(incoming_file["id"])
+
+                if should_apply_incoming(incoming_file, current_file):
+                    room_runtime["files"][incoming_file["id"]] = incoming_file
+                    await persist_room_state(room_id)
+                    await broadcast(room_id, {"type": "file_upserted", "payload": {"file": incoming_file}})
+                continue
+
+            if event_type == "file_delete":
+                file_id = str(payload.get("id", "")).strip()
+                if not file_id:
+                    continue
+                existing_file = room_runtime["files"].get(file_id, {})
+                tombstone = normalize_file(
+                    {
+                        "id": file_id,
+                        "name": existing_file.get("name", "file"),
+                        "stored_name": existing_file.get("stored_name", ""),
+                        "url": existing_file.get("url", ""),
+                        "mime_type": existing_file.get("mime_type", "application/octet-stream"),
+                        "size": existing_file.get("size", 0),
+                        "x": existing_file.get("x", 80),
+                        "y": existing_file.get("y", 80),
+                        "width": existing_file.get("width", 240),
+                        "height": existing_file.get("height", 84),
+                        "deleted": True,
+                        "meta": payload.get("meta", {}),
+                    },
+                    resolved_user_id,
+                )
+
+                if should_apply_incoming(tombstone, existing_file):
+                    room_runtime["files"][file_id] = tombstone
+                    await persist_room_state(room_id)
+                    await broadcast(room_id, {"type": "file_deleted", "payload": {"file": tombstone}})
                 continue
 
     except WebSocketDisconnect:

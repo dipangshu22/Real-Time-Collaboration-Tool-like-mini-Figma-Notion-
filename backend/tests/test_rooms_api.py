@@ -1,11 +1,14 @@
 import os
 import uuid
+from pathlib import Path
 
 import pytest
 import requests
+from dotenv import load_dotenv
 
 
 # Rooms API: create room and fetch persisted room snapshot
+load_dotenv(Path("/app/frontend/.env"))
 BASE_URL = os.environ.get("REACT_APP_BACKEND_URL")
 
 
